@@ -1,0 +1,6 @@
+{
+  "name": "QR Print",
+  "description": "Plateforme SaaS professionnelle d'impression par QR code, photocopie, numérisation, cartographie de points d'impression, gestion de crédits et passerelle matérielle QR Print Bridge.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
