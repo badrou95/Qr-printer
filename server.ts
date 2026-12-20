@@ -104,6 +104,7 @@ function mapShopRow(row: Record<string, unknown>, includePricing = false) {
     lng: Number(row.lng),
     hours: String(row.hours),
     isOpenNow: Boolean(row.is_open_now),
+    autoPrint: row.auto_print === undefined ? true : Boolean(row.auto_print),
     services: JSON.parse(String(row.services_json || '[]')),
     planCode: String(row.plan_code),
     subscriptionStatus: String(row.subscription_status),
@@ -1388,6 +1389,10 @@ app.patch(
     if (typeof b.isOpenNow === 'boolean') {
       fields.push('is_open_now = ?');
       values.push(b.isOpenNow ? 1 : 0);
+    }
+    if (typeof b.autoPrint === 'boolean') {
+      fields.push('auto_print = ?');
+      values.push(b.autoPrint ? 1 : 0);
     }
     if (Array.isArray(b.services)) {
       fields.push('services_json = ?');

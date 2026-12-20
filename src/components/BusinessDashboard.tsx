@@ -204,6 +204,7 @@ export const BusinessDashboard: React.FC<BusinessDashboardProps> = ({
     phone: '',
     hours: '',
     isOpenNow: true,
+    autoPrint: true,
   });
 
   const can = (perm: EmployeePermission) =>
@@ -220,6 +221,7 @@ export const BusinessDashboard: React.FC<BusinessDashboardProps> = ({
             phone: d.shop.phone,
             hours: d.shop.hours,
             isOpenNow: d.shop.isOpenNow,
+            autoPrint: d.shop.autoPrint ?? true,
           });
         }
       })
@@ -1187,10 +1189,21 @@ export const BusinessDashboard: React.FC<BusinessDashboardProps> = ({
                   <input value={shopForm.hours} onChange={(e) => setShopForm({ ...shopForm, hours: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent text-sm" />
                 </div>
               </div>
-              <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                <input type="checkbox" checked={shopForm.isOpenNow} onChange={(e) => setShopForm({ ...shopForm, isOpenNow: e.target.checked })} />
-                Commerce actuellement ouvert (visible sur QR Print Maps)
-              </label>
+              <div className="space-y-3 pt-1">
+                <label className="flex items-start gap-2.5 text-sm cursor-pointer">
+                  <input type="checkbox" className="mt-1" checked={shopForm.isOpenNow} onChange={(e) => setShopForm({ ...shopForm, isOpenNow: e.target.checked })} />
+                  <span>Commerce actuellement ouvert (visible sur QR Print Maps)</span>
+                </label>
+                <label className="flex items-start gap-2.5 text-sm cursor-pointer rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/50 dark:bg-blue-950/30 p-3">
+                  <input type="checkbox" className="mt-1" checked={shopForm.autoPrint} onChange={(e) => setShopForm({ ...shopForm, autoPrint: e.target.checked })} />
+                  <span>
+                    <strong className="block text-slate-900 dark:text-white">Mode libre-service (impression automatique)</strong>
+                    <span className="text-xs text-slate-600 dark:text-slate-400">
+                      Les commandes payées par <strong>crédits QR Print (portefeuille)</strong> partent automatiquement vers QR Print Bridge sans validation. Les paiements <strong>au comptoir</strong> restent toujours en attente.
+                    </span>
+                  </span>
+                </label>
+              </div>
               <div>
                 <button type="submit" disabled={!can('settings.manage')} className="px-5 py-2.5 rounded-lg bg-blue-600 text-white text-sm font-semibold disabled:opacity-50">
                   Enregistrer les modifications

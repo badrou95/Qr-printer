@@ -104,6 +104,7 @@ export function initSchema(db: DatabaseSync): void {
       lng REAL NOT NULL,
       hours TEXT NOT NULL,
       is_open_now INTEGER NOT NULL DEFAULT 1,
+      auto_print INTEGER NOT NULL DEFAULT 1,
       services_json TEXT NOT NULL,
       plan_code TEXT NOT NULL DEFAULT 'BUSINESS',
       subscription_status TEXT NOT NULL DEFAULT 'active',
@@ -332,6 +333,12 @@ export function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_bridge_tasks_status ON bridge_tasks(merchant_id, status);
     CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, created_at);
   `);
+
+  // Safe migration for pre-existing SQLite databases missing shops.auto_print
+  const shopCols = db.prepare('PRAGMA table_info(shops)').all() as Array<{ name: string }>;
+  if (!shopCols.some((c) => c.name === 'auto_print')) {
+    db.exec('ALTER TABLE shops ADD COLUMN auto_print INTEGER NOT NULL DEFAULT 1');
+  }
 }
 
 function defaultPricingRules(merchantId: string, now: string, multiplier = 1) {

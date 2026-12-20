@@ -115,6 +115,7 @@ export interface Shop {
   lng: number;
   hours: string;
   isOpenNow: boolean;
+  autoPrint: boolean;
   services: ServiceType[];
   planCode: 'STARTER' | 'BUSINESS' | 'PRO';
   subscriptionStatus: 'active' | 'expiring' | 'suspended';

@@ -132,8 +132,10 @@ export function createOrderAtomic(
 ) {
   return runInTransaction(db, () => {
     const shop = db
-      .prepare('SELECT id, name, status FROM shops WHERE id = ?')
-      .get(input.merchantId) as { id: string; name: string; status: string } | undefined;
+      .prepare('SELECT id, name, status, auto_print FROM shops WHERE id = ?')
+      .get(input.merchantId) as
+      | { id: string; name: string; status: string; auto_print: number }
+      | undefined;
     if (!shop || shop.status !== 'active') {
       throw new ServiceError('Commerce introuvable ou temporairement suspendu', 404);
     }
@@ -209,9 +211,34 @@ export function createOrderAtomic(
       );
     }
 
+    const shouldAutoQueue = input.paymentMethod === 'wallet' && Boolean(shop.auto_print);
+    const initialStatus: OrderStatus = shouldAutoQueue ? 'queued_bridge' : 'pending';
+
+    let stationId: string | null = null;
+    let printerId: string | null = null;
+    if (shouldAutoQueue) {
+      const targetDeviceType = input.serviceType === 'scan' ? 'scanner' : 'printer';
+      const defaultDevice = db
+        .prepare(
+          `SELECT id, station_id FROM bridge_devices
+           WHERE merchant_id = ? AND device_type = ? AND enabled = 1 AND status = 'online'
+           ORDER BY is_default DESC, updated_at DESC LIMIT 1`
+        )
+        .get(shop.id, targetDeviceType) as { id: string; station_id: string } | undefined;
+      const onlineStation = defaultDevice
+        ? { id: defaultDevice.station_id }
+        : (db
+            .prepare(
+              "SELECT id FROM bridge_stations WHERE merchant_id = ? AND status = 'online' ORDER BY last_heartbeat_at DESC LIMIT 1"
+            )
+            .get(shop.id) as { id: string } | undefined);
+      stationId = onlineStation?.id || null;
+      printerId = defaultDevice?.id || null;
+    }
+
     db.prepare(`
-      INSERT INTO orders (id, reference, merchant_id, client_id, service_type, template_type, paper_format, color_mode, sides_mode, orientation, page_selection, custom_pages, selected_page_count, copies, fit_mode, unit_price_da, total_price_da, payment_method, status, scan_download_token, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+      INSERT INTO orders (id, reference, merchant_id, client_id, service_type, template_type, paper_format, color_mode, sides_mode, orientation, page_selection, custom_pages, selected_page_count, copies, fit_mode, unit_price_da, total_price_da, payment_method, status, station_id, printer_id, scan_download_token, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       orderId,
       reference,
@@ -231,6 +258,9 @@ export function createOrderAtomic(
       calc.unitPriceDa,
       calc.totalPriceDa,
       input.paymentMethod,
+      initialStatus,
+      stationId,
+      printerId,
       scanToken,
       now,
       now
@@ -250,29 +280,83 @@ export function createOrderAtomic(
     `).run(
       genId('evt'),
       orderId,
-      `Commande créée (${input.serviceType}) · ${calc.totalPriceDa} DA`,
+      input.paymentMethod === 'wallet'
+        ? `Commande créée et payée par crédits (${input.serviceType}) · ${calc.totalPriceDa} DA`
+        : `Commande créée — paiement au comptoir (${input.serviceType}) · ${calc.totalPriceDa} DA`,
       input.clientId,
       input.clientName,
       now
     );
+
+    let autoTaskId: string | null = null;
+    if (shouldAutoQueue) {
+      autoTaskId = genId('tsk');
+      db.prepare(`
+        INSERT INTO bridge_tasks (id, order_id, order_reference, merchant_id, station_id, device_id, task_type, status, attempts, max_attempts, payload_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, 3, ?, ?, ?)
+      `).run(
+        autoTaskId,
+        orderId,
+        reference,
+        shop.id,
+        stationId,
+        printerId,
+        input.serviceType,
+        JSON.stringify({
+          paperFormat: input.paperFormat,
+          colorMode: input.colorMode,
+          sidesMode: input.sidesMode,
+          copies: calc.copies,
+        }),
+        now,
+        now
+      );
+      db.prepare(`
+        INSERT INTO order_events (id, order_id, status, note, actor_id, actor_name, created_at)
+        VALUES (?, ?, 'queued_bridge', ?, ?, 'QR Print Auto-Print', ?)
+      `).run(
+        genId('evt'),
+        orderId,
+        'Envoyée automatiquement vers QR Print Bridge (mode libre-service, payée par crédits)',
+        input.clientId,
+        now
+      );
+    }
 
     pushNotification(db, {
       userId: input.clientId,
       merchantId: shop.id,
       roleScope: 'client',
       severity: 'info',
-      title: `Commande ${reference} reçue`,
-      message: `Transmise à ${shop.name} (${calc.totalPriceDa} DA).`,
+      title: shouldAutoQueue
+        ? `Commande ${reference} envoyée à l’imprimante`
+        : `Commande ${reference} reçue`,
+      message: shouldAutoQueue
+        ? `Payée par crédits (${calc.totalPriceDa} DA) — impression automatique en cours chez ${shop.name}.`
+        : `En attente de validation et paiement au comptoir chez ${shop.name} (${calc.totalPriceDa} DA).`,
     });
     pushNotification(db, {
       merchantId: shop.id,
       roleScope: 'merchant',
       severity: 'info',
-      title: `Nouvelle commande ${reference}`,
-      message: `${input.clientName} · ${input.serviceType} · ${calc.totalPriceDa} DA`,
+      title: shouldAutoQueue
+        ? `Commande auto-lancée ${reference}`
+        : `Nouvelle commande ${reference} (comptoir)`,
+      message: shouldAutoQueue
+        ? `${input.clientName} · Payée par crédits (${calc.totalPriceDa} DA) · Envoyée à Bridge.`
+        : `${input.clientName} · ${input.serviceType} · ${calc.totalPriceDa} DA · Paiement au comptoir.`,
     });
 
-    return { orderId, reference, totalPriceDa: calc.totalPriceDa, unitPriceDa: calc.unitPriceDa, scanToken };
+    return {
+      orderId,
+      reference,
+      totalPriceDa: calc.totalPriceDa,
+      unitPriceDa: calc.unitPriceDa,
+      scanToken,
+      status: initialStatus,
+      autoQueued: shouldAutoQueue,
+      taskId: autoTaskId,
+    };
   });
 }
 

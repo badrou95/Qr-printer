@@ -99,6 +99,7 @@ function initSchema(db2) {
       lng REAL NOT NULL,
       hours TEXT NOT NULL,
       is_open_now INTEGER NOT NULL DEFAULT 1,
+      auto_print INTEGER NOT NULL DEFAULT 1,
       services_json TEXT NOT NULL,
       plan_code TEXT NOT NULL DEFAULT 'BUSINESS',
       subscription_status TEXT NOT NULL DEFAULT 'active',
@@ -327,6 +328,10 @@ function initSchema(db2) {
     CREATE INDEX IF NOT EXISTS idx_bridge_tasks_status ON bridge_tasks(merchant_id, status);
     CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, created_at);
   `);
+  const shopCols = db2.prepare("PRAGMA table_info(shops)").all();
+  if (!shopCols.some((c) => c.name === "auto_print")) {
+    db2.exec("ALTER TABLE shops ADD COLUMN auto_print INTEGER NOT NULL DEFAULT 1");
+  }
 }
 function defaultPricingRules(merchantId, now, multiplier = 1) {
   const base = [
@@ -1100,7 +1105,7 @@ function getShopPricingRules(db2, merchantId) {
 }
 function createOrderAtomic(db2, input) {
   return runInTransaction(db2, () => {
-    const shop = db2.prepare("SELECT id, name, status FROM shops WHERE id = ?").get(input.merchantId);
+    const shop = db2.prepare("SELECT id, name, status, auto_print FROM shops WHERE id = ?").get(input.merchantId);
     if (!shop || shop.status !== "active") {
       throw new ServiceError("Commerce introuvable ou temporairement suspendu", 404);
     }
@@ -1159,9 +1164,26 @@ function createOrderAtomic(db2, input) {
         now
       );
     }
+    const shouldAutoQueue = input.paymentMethod === "wallet" && Boolean(shop.auto_print);
+    const initialStatus = shouldAutoQueue ? "queued_bridge" : "pending";
+    let stationId = null;
+    let printerId = null;
+    if (shouldAutoQueue) {
+      const targetDeviceType = input.serviceType === "scan" ? "scanner" : "printer";
+      const defaultDevice = db2.prepare(
+        `SELECT id, station_id FROM bridge_devices
+           WHERE merchant_id = ? AND device_type = ? AND enabled = 1 AND status = 'online'
+           ORDER BY is_default DESC, updated_at DESC LIMIT 1`
+      ).get(shop.id, targetDeviceType);
+      const onlineStation = defaultDevice ? { id: defaultDevice.station_id } : db2.prepare(
+        "SELECT id FROM bridge_stations WHERE merchant_id = ? AND status = 'online' ORDER BY last_heartbeat_at DESC LIMIT 1"
+      ).get(shop.id);
+      stationId = onlineStation?.id || null;
+      printerId = defaultDevice?.id || null;
+    }
     db2.prepare(`
-      INSERT INTO orders (id, reference, merchant_id, client_id, service_type, template_type, paper_format, color_mode, sides_mode, orientation, page_selection, custom_pages, selected_page_count, copies, fit_mode, unit_price_da, total_price_da, payment_method, status, scan_download_token, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+      INSERT INTO orders (id, reference, merchant_id, client_id, service_type, template_type, paper_format, color_mode, sides_mode, orientation, page_selection, custom_pages, selected_page_count, copies, fit_mode, unit_price_da, total_price_da, payment_method, status, station_id, printer_id, scan_download_token, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       orderId,
       reference,
@@ -1181,6 +1203,9 @@ function createOrderAtomic(db2, input) {
       calc.unitPriceDa,
       calc.totalPriceDa,
       input.paymentMethod,
+      initialStatus,
+      stationId,
+      printerId,
       scanToken,
       now,
       now
@@ -1198,27 +1223,70 @@ function createOrderAtomic(db2, input) {
     `).run(
       genId("evt"),
       orderId,
-      `Commande cr\xE9\xE9e (${input.serviceType}) \xB7 ${calc.totalPriceDa} DA`,
+      input.paymentMethod === "wallet" ? `Commande cr\xE9\xE9e et pay\xE9e par cr\xE9dits (${input.serviceType}) \xB7 ${calc.totalPriceDa} DA` : `Commande cr\xE9\xE9e \u2014 paiement au comptoir (${input.serviceType}) \xB7 ${calc.totalPriceDa} DA`,
       input.clientId,
       input.clientName,
       now
     );
+    let autoTaskId = null;
+    if (shouldAutoQueue) {
+      autoTaskId = genId("tsk");
+      db2.prepare(`
+        INSERT INTO bridge_tasks (id, order_id, order_reference, merchant_id, station_id, device_id, task_type, status, attempts, max_attempts, payload_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, 3, ?, ?, ?)
+      `).run(
+        autoTaskId,
+        orderId,
+        reference,
+        shop.id,
+        stationId,
+        printerId,
+        input.serviceType,
+        JSON.stringify({
+          paperFormat: input.paperFormat,
+          colorMode: input.colorMode,
+          sidesMode: input.sidesMode,
+          copies: calc.copies
+        }),
+        now,
+        now
+      );
+      db2.prepare(`
+        INSERT INTO order_events (id, order_id, status, note, actor_id, actor_name, created_at)
+        VALUES (?, ?, 'queued_bridge', ?, ?, 'QR Print Auto-Print', ?)
+      `).run(
+        genId("evt"),
+        orderId,
+        "Envoy\xE9e automatiquement vers QR Print Bridge (mode libre-service, pay\xE9e par cr\xE9dits)",
+        input.clientId,
+        now
+      );
+    }
     pushNotification(db2, {
       userId: input.clientId,
       merchantId: shop.id,
       roleScope: "client",
       severity: "info",
-      title: `Commande ${reference} re\xE7ue`,
-      message: `Transmise \xE0 ${shop.name} (${calc.totalPriceDa} DA).`
+      title: shouldAutoQueue ? `Commande ${reference} envoy\xE9e \xE0 l\u2019imprimante` : `Commande ${reference} re\xE7ue`,
+      message: shouldAutoQueue ? `Pay\xE9e par cr\xE9dits (${calc.totalPriceDa} DA) \u2014 impression automatique en cours chez ${shop.name}.` : `En attente de validation et paiement au comptoir chez ${shop.name} (${calc.totalPriceDa} DA).`
     });
     pushNotification(db2, {
       merchantId: shop.id,
       roleScope: "merchant",
       severity: "info",
-      title: `Nouvelle commande ${reference}`,
-      message: `${input.clientName} \xB7 ${input.serviceType} \xB7 ${calc.totalPriceDa} DA`
+      title: shouldAutoQueue ? `Commande auto-lanc\xE9e ${reference}` : `Nouvelle commande ${reference} (comptoir)`,
+      message: shouldAutoQueue ? `${input.clientName} \xB7 Pay\xE9e par cr\xE9dits (${calc.totalPriceDa} DA) \xB7 Envoy\xE9e \xE0 Bridge.` : `${input.clientName} \xB7 ${input.serviceType} \xB7 ${calc.totalPriceDa} DA \xB7 Paiement au comptoir.`
     });
-    return { orderId, reference, totalPriceDa: calc.totalPriceDa, unitPriceDa: calc.unitPriceDa, scanToken };
+    return {
+      orderId,
+      reference,
+      totalPriceDa: calc.totalPriceDa,
+      unitPriceDa: calc.unitPriceDa,
+      scanToken,
+      status: initialStatus,
+      autoQueued: shouldAutoQueue,
+      taskId: autoTaskId
+    };
   });
 }
 var ALLOWED_ORDER_TRANSITIONS = {
@@ -1718,6 +1786,7 @@ function mapShopRow(row, includePricing = false) {
     lng: Number(row.lng),
     hours: String(row.hours),
     isOpenNow: Boolean(row.is_open_now),
+    autoPrint: row.auto_print === void 0 ? true : Boolean(row.auto_print),
     services: JSON.parse(String(row.services_json || "[]")),
     planCode: String(row.plan_code),
     subscriptionStatus: String(row.subscription_status),
@@ -2802,6 +2871,10 @@ app.patch(
     if (typeof b.isOpenNow === "boolean") {
       fields.push("is_open_now = ?");
       values.push(b.isOpenNow ? 1 : 0);
+    }
+    if (typeof b.autoPrint === "boolean") {
+      fields.push("auto_print = ?");
+      values.push(b.autoPrint ? 1 : 0);
     }
     if (Array.isArray(b.services)) {
       fields.push("services_json = ?");

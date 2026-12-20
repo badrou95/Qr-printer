@@ -298,6 +298,11 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                 <p className="text-sm text-slate-600 dark:text-slate-300">
                   Total validé : <strong className="font-mono tabular-nums">{formatDa(createdOrder.totalPriceDa, lang)}</strong> · Statut : <strong>{st[createdOrder.status] || createdOrder.status}</strong>
                 </p>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                  {createdOrder.status === 'queued_bridge'
+                    ? 'Commande payée par crédits et envoyée automatiquement vers l’imprimante du commerce.'
+                    : 'Commande en attente : réglez au comptoir pour que le commerçant lance l’impression.'}
+                </p>
               </div>
             </div>
             {createdOrder.scanDownloadToken && (
@@ -674,6 +679,13 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                     <CreditCard className="w-3.5 h-3.5" /> Portefeuille
                   </button>
                 </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {paymentMethod === 'wallet'
+                    ? shop?.autoPrint !== false
+                      ? 'Impression lancée automatiquement sans attente au comptoir.'
+                      : 'Paiement immédiat par crédits ; impression lancée après validation du commerce.'
+                    : 'La commande reste en attente jusqu’à votre paiement au comptoir.'}
+                </p>
               </div>
 
               {orderErr && <p className="text-xs text-red-600 font-medium">{orderErr}</p>}

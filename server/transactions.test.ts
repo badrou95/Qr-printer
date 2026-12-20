@@ -195,3 +195,84 @@ test('Multi-tenant isolation (Scenario F) and Employee RBAC (Scenario H)', () =>
   assert.equal(hasMerchantPermission(emp, 'shop_alger_centre', 'pricing.manage'), false);
   assert.equal(hasMerchantPermission(emp, 'shop_alger_centre', 'credits.sell'), false);
 });
+
+test('Self-service autoPrint queues wallet orders automatically and keeps counter payments pending', () => {
+  const { db } = freshDb();
+
+  // 1) auto_print = 1 + wallet => queued_bridge + bridge_task created automatically
+  const autoOrder = createOrderAtomic(db, {
+    merchantId: 'shop_alger_centre',
+    clientId: 'usr_client_1',
+    clientName: 'Nadia',
+    serviceType: 'print',
+    paperFormat: 'A4',
+    colorMode: 'bw',
+    sidesMode: 'simplex',
+    orientation: 'portrait',
+    pageSelection: 'all',
+    customPages: '',
+    copies: 1,
+    fitMode: 'fit',
+    paymentMethod: 'wallet',
+    fileIds: [],
+    totalPagesOverride: 2,
+  });
+  assert.equal(autoOrder.status, 'queued_bridge');
+  assert.equal(autoOrder.autoQueued, true);
+  assert.ok(autoOrder.taskId);
+  const autoTask = db
+    .prepare('SELECT status FROM bridge_tasks WHERE order_id = ?')
+    .get(autoOrder.orderId) as { status: string } | undefined;
+  assert.equal(autoTask?.status, 'pending');
+
+  // 2) auto_print = 1 + counter => stays pending, zero bridge_tasks
+  const counterOrder = createOrderAtomic(db, {
+    merchantId: 'shop_alger_centre',
+    clientId: 'usr_client_1',
+    clientName: 'Nadia',
+    serviceType: 'print',
+    paperFormat: 'A4',
+    colorMode: 'bw',
+    sidesMode: 'simplex',
+    orientation: 'portrait',
+    pageSelection: 'all',
+    customPages: '',
+    copies: 1,
+    fitMode: 'fit',
+    paymentMethod: 'counter',
+    fileIds: [],
+    totalPagesOverride: 2,
+  });
+  assert.equal(counterOrder.status, 'pending');
+  assert.equal(counterOrder.autoQueued, false);
+  const counterTask = db
+    .prepare('SELECT id FROM bridge_tasks WHERE order_id = ?')
+    .get(counterOrder.orderId);
+  assert.equal(counterTask, undefined);
+
+  // 3) auto_print = 0 + wallet => stays pending, zero bridge_tasks
+  db.prepare('UPDATE shops SET auto_print = 0 WHERE id = ?').run('shop_alger_centre');
+  const manualWalletOrder = createOrderAtomic(db, {
+    merchantId: 'shop_alger_centre',
+    clientId: 'usr_client_1',
+    clientName: 'Nadia',
+    serviceType: 'print',
+    paperFormat: 'A4',
+    colorMode: 'bw',
+    sidesMode: 'simplex',
+    orientation: 'portrait',
+    pageSelection: 'all',
+    customPages: '',
+    copies: 1,
+    fitMode: 'fit',
+    paymentMethod: 'wallet',
+    fileIds: [],
+    totalPagesOverride: 2,
+  });
+  assert.equal(manualWalletOrder.status, 'pending');
+  assert.equal(manualWalletOrder.autoQueued, false);
+  const manualTask = db
+    .prepare('SELECT id FROM bridge_tasks WHERE order_id = ?')
+    .get(manualWalletOrder.orderId);
+  assert.equal(manualTask, undefined);
+});
