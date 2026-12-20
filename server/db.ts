@@ -787,8 +787,14 @@ export function seedIfEmpty(db: DatabaseSync): void {
 }
 
 export function createDbContext(dbPath?: string, uploadDir?: string): DbContext {
-  const resolvedDbPath = dbPath || path.resolve(process.cwd(), 'data', 'qrprint.sqlite');
-  const resolvedUploadDir = uploadDir || path.resolve(process.cwd(), 'data', 'uploads');
+  const defaultDataDir = process.env.QRPRINT_DATA_DIR
+    ? path.resolve(process.env.QRPRINT_DATA_DIR)
+    : process.env.VERCEL
+      ? path.join('/tmp', 'qrprint-data')
+      : path.resolve(process.cwd(), 'data');
+
+  const resolvedDbPath = dbPath || path.join(defaultDataDir, 'qrprint.sqlite');
+  const resolvedUploadDir = uploadDir || path.join(defaultDataDir, 'uploads');
 
   if (resolvedDbPath !== ':memory:') {
     fs.mkdirSync(path.dirname(resolvedDbPath), { recursive: true });
